@@ -461,3 +461,14 @@
     max-width: 200px;
   }
 }
+
+/* macOS owns the traffic lights, including their native full-screen and zoom actions. */
+.stage-shell[data-platform='mac'] .stage-topbar {
+  padding-inline: 92px 16px;
+}
+
+.stage-shell[data-platform='mac'] .stage-set-link {
+  min-height: 36px;
+  border-radius: 9px;
+  font-size: var(--fs-13);
+}

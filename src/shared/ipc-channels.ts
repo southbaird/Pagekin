@@ -1,3 +1,11 @@
+import type {
+  EditableMCPServer,
+  ExternalMCPCandidate,
+  ExternalMCPClientSource,
+  PagekinBuiltinMCPInfo,
+  PagekinBuiltinMCPTestResult,
+  SaveMCPServerInput,
+} from './mcp-config'
 import type { ModelProtocol } from './model-protocols'
 import type { GenerationOwnerChannels, GenerationOwnerEvents } from './generation-owner-contract'
 import type { AiSources } from './novel-config-ai-sources'
@@ -163,6 +171,7 @@ export interface WindowChannels {
 export interface StageNotice { title: string; body: string }
 
 export interface WindowEvents {
+  'window:open-settings': { section: 'llm' | 'mcp' }
   'window:close-requested': { requestId: string }
 }
 
@@ -880,6 +889,11 @@ import type {
 export interface DatabaseChannels {
   'db:close': { args: [expectedProjectPath: string]; return: { success: boolean; failure?: Failure } }
 
+  'db:project-data-version': {
+    args: [expectedProjectPath: string]
+    return: { connectionId: number; version: number; changedSinceOpen: boolean } | null
+  }
+
   'db:project-core-get': {
     args: [expectedProjectPath: string]
     return: ProjectCoreData | null
@@ -1278,7 +1292,7 @@ export type MCPConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 
 export interface MCPServerSummary {
   id: string
   name: string
-  transport: 'stdio' | 'sse'
+  transport: import('./mcp-config').MCPTransportType
 }
 
 export interface MCPServerStatus {
@@ -1315,6 +1329,7 @@ export type MCPConfigLoadResponse =
   | ({ status: 'error'; servers: []; failure: Failure } & { success: false })
 
 export interface MCPChannels {
+  'usage:report': { args: [query: import('./protocol-usage').UsageQuery]; return: import('./protocol-usage').UsageReport }
   'mcp:load-config': { args: []; return: MCPConfigLoadResponse }
   'mcp:connect': { args: [serverId: string]; return: { success: boolean; failure?: Failure } }
   'mcp:disconnect': { args: [serverId: string]; return: { success: boolean; failure?: Failure } }
@@ -1324,6 +1339,13 @@ export interface MCPChannels {
   'mcp:call-tool': { args: [serverId: string, toolName: string, args: Record<string, unknown>]; return: { success: boolean; content: string; failure?: Failure } }
   'mcp:get-servers-status': { args: []; return: MCPServerStatus[] }
   'mcp:get-config-path': { args: []; return: string }
+  'mcp:list-editable-servers': { args: []; return: { success: boolean; servers: EditableMCPServer[]; configPath: string; error?: string } }
+  'mcp:save-server': { args: [input: SaveMCPServerInput]; return: { success: boolean; error?: string } }
+  'mcp:delete-server': { args: [serverId: string]; return: { success: boolean; error?: string } }
+  'mcp:get-builtin-server-info': { args: []; return: PagekinBuiltinMCPInfo }
+  'mcp:test-builtin-server': { args: []; return: PagekinBuiltinMCPTestResult }
+  'mcp:discover-external-configs': { args: []; return: ExternalMCPCandidate[] }
+  'mcp:import-external-server': { args: [source: ExternalMCPClientSource, serverId: string]; return: { success: boolean; importedId?: string; error?: string } }
 }
 
 export type AllInvokeChannels = LegacyRosterGenerationChannels & CharacterAvatarChannels & CloudBackupChannels & GraphGenerationChannels & FinalizationGenerationChannels & EditorInlineGenerationChannels & ImportGenerationChannels & ReviewRevisionGenerationInvokeChannels & FinalizedCharacterGenerationChannels & CharacterProposalChannels & GenerationOwnerChannels & StartupChannels & WindowChannels & OfficialHomepageChannels & ModelProviderResourceChannels & ConfigChannels & UpdateChannels & ProjectChannels & FileChannels & AppDataChannels & LLMChannels & DatabaseChannels & KnowledgeBaseChannels & ChapterLifecycleChannels & ImportChannels & MCPChannels & WritingStatsChannels

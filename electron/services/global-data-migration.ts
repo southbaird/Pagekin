@@ -138,6 +138,31 @@ function conflictCode(legacy: string, target: string): string {
   }
   return 'GLOBAL_DUAL_ROOT_CONFLICT'
 }
+function readReceipt(receiptPath: string): Receipt {
+  const receipt = parse(receiptPath)
+  if (!record(receipt) || receipt.version !== 1 || receipt.completed !== true || typeof receipt.generation !== 'string'
+    || !/^[a-f0-9-]{36}$/.test(receipt.generation) || !Number.isSafeInteger(receipt.preservedUnknownCount) || Number(receipt.preservedUnknownCount) < 0
+    || !Array.isArray(receipt.requiredObjects) || receipt.requiredObjects.some(name => !GLOBAL_OBJECTS.includes(name as typeof GLOBAL_OBJECTS[number]))) fail('GLOBAL_RECEIPT_INVALID')
+  return receipt as unknown as Receipt
+}
+
+function committedDirectory(generations: string, receipt: Receipt): string {
+  const dataRoot = path.join(generations, receipt.generation)
+  safeRoot(dataRoot)
+  if (!fs.existsSync(dataRoot)) fail('GLOBAL_COMMITTED_GENERATION_MISSING')
+  if (receipt.requiredObjects.some(name => !fs.existsSync(path.join(dataRoot, name)))) fail('GLOBAL_COMMITTED_OBJECT_MISSING')
+  return dataRoot
+}
+
+/** Find the active data directory without starting or resuming a migration. */
+export function resolveCommittedDataRoot(root: string): string {
+  const target = path.resolve(root)
+  const control = path.join(target, '.migration')
+  if (!fs.existsSync(control)) return target
+  safeRoot(control)
+  return committedDirectory(path.join(target, 'generations'), readReceipt(path.join(control, 'receipt.json')))
+}
+
 export function runGlobalDataMigration(options: GlobalMigrationOptions): GlobalMigrationResult {
   try {
     if (!options.exclusiveAccess) fail('GLOBAL_EXCLUSIVE_ACCESS_REQUIRED')
@@ -149,21 +174,14 @@ export function runGlobalDataMigration(options: GlobalMigrationOptions): GlobalM
     const receiptPath = path.join(control, 'receipt.json'), journalPath = path.join(control, 'journal.json')
     const checkpoint = options.checkpoint ?? (() => {})
     const ready = (receipt: Receipt): Ready => {
-      const dataRoot = path.join(generations, receipt.generation)
-      safeRoot(dataRoot)
-      if (!fs.existsSync(dataRoot)) fail('GLOBAL_COMMITTED_GENERATION_MISSING')
-      if (receipt.requiredObjects.some(name => !fs.existsSync(path.join(dataRoot, name)))) fail('GLOBAL_COMMITTED_OBJECT_MISSING')
+      const dataRoot = committedDirectory(generations, receipt)
       validate(dataRoot)
       const result: Ready = { state: 'ready', globalGeneration: receipt.generation, dataRoot,
         legacySourceIgnored: fs.existsSync(legacy), preservedUnknownCount: receipt.preservedUnknownCount }
       admitted.set(result, legacy); return result
     }
     if (fs.existsSync(receiptPath)) {
-      const receipt = parse(receiptPath)
-      if (!record(receipt) || receipt.version !== 1 || receipt.completed !== true || typeof receipt.generation !== 'string'
-        || !/^[a-f0-9-]{36}$/.test(receipt.generation) || !Number.isSafeInteger(receipt.preservedUnknownCount) || Number(receipt.preservedUnknownCount) < 0
-        || !Array.isArray(receipt.requiredObjects) || receipt.requiredObjects.some(name => !GLOBAL_OBJECTS.includes(name as typeof GLOBAL_OBJECTS[number]))) fail('GLOBAL_RECEIPT_INVALID')
-      return ready(receipt as unknown as Receipt)
+      return ready(readReceipt(receiptPath))
     }
     validate(legacy); validate(target)
     const legacyFiles = selectedFiles(legacy), targetFiles = selectedFiles(target)

@@ -235,7 +235,13 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
       void loadData()
       void loadStatus()
     })
-    return () => { offRefresh(); offFinalize() }
+    const onFocus = () => {
+      if (!current()) return
+      void loadData()
+      void loadStatus()
+    }
+    window.addEventListener('focus', onFocus)
+    return () => { offRefresh(); offFinalize(); window.removeEventListener('focus', onFocus) }
   }, [loadData, loadStatus])
 
   const dirty = knowledgeDraftDirty(draft)

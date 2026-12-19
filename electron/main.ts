@@ -1,7 +1,8 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, shell } from 'electron'
 import { registerIPCHandlers } from './ipc-handlers'
 import { registerMCPHandlers } from './mcp/mcp-ipc-bridge'
-import { mainT } from './i18n'
+import { mainT, mainText } from './i18n'
+import { mcpManager } from './mcp/mcp-manager'
 import { registerUpdateController } from './controllers/update-controller'
 import { createElectronUpdaterBackend } from './services/electron-updater-adapter'
 import {
@@ -136,7 +137,11 @@ function createWindow() {
     minHeight: 640,
     title: startupBlockedCode ? APP_BRAND.enName : mainT(app.getLocale(), 'app.windowTitle'),
     icon: path.join(process.env.APP_ROOT!, 'build', 'icon.png'),
-    frame: Boolean(startupBlockedCode),
+    frame: process.platform === 'darwin' || Boolean(startupBlockedCode),
+    ...(process.platform === 'darwin' && !startupBlockedCode ? {
+      titleBarStyle: 'hidden' as const,
+      trafficLightPosition: { x: 16, y: 16 },
+    } : {}),
     backgroundColor: '#1e1e1e',
     webPreferences: {
       preload: path.join(__dirname, 'preload.mjs'),
@@ -150,7 +155,8 @@ function createWindow() {
     app.dock?.setIcon(path.join(process.env.APP_ROOT!, 'build', 'icon.png'))
   }
 
-  win.setMenuBarVisibility(false)
+  if (process.platform !== 'darwin') win.setMenuBarVisibility(false)
+  win.on('closed', () => { win = null })
 
   win.webContents.setWindowOpenHandler(createOfficialHomepageWindowOpenHandler({
     openExternal: url => shell.openExternal(url),
@@ -165,6 +171,7 @@ function createWindow() {
   } else {
     win.loadFile(path.join(RENDERER_DIST, 'index.html'))
   }
+  return win
 }
 
 function createReleaseHomepageSmokeWindow(): BrowserWindow {
@@ -186,6 +193,41 @@ async function runPackagedOfficialHomepageSmoke(token: string) {
     registerController: options => registerOfficialHomepageController(options),
   })
 }
+
+function installMacMenu() {
+  const settings = (section: 'llm' | 'mcp') => {
+    const open = () => win?.webContents.send('window:open-settings', { section })
+    if (!win) {
+      createWindow().webContents.once('did-finish-load', open)
+    } else {
+      if (win.isMinimized()) win.restore()
+      win.show()
+      open()
+    }
+  }
+  const locale = app.getLocale()
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { role: 'appMenu', submenu: [
+      { role: 'about' },
+      { type: 'separator' },
+      { label: mainText(locale, '设置…', 'Settings…', '設定…'), accelerator: 'Command+,', click: () => settings('llm') },
+      { label: mainText(locale, 'MCP 服务…', 'MCP Servers…', 'MCP サーバー…'), click: () => settings('mcp') },
+      { type: 'separator' },
+      { role: 'services' },
+      { type: 'separator' },
+      { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
+      { type: 'separator' }, { role: 'quit' },
+    ] },
+    { role: 'editMenu' },
+    { label: mainText(locale, '显示', 'View', '表示'), submenu: [
+      { role: 'togglefullscreen' },
+      ...(!app.isPackaged ? [{ role: 'toggleDevTools' as const }] : []),
+    ] },
+    { role: 'windowMenu' },
+  ]))
+}
+
+app.on('will-quit', () => { void mcpManager.disconnectAll() })
 
 app.on('window-all-closed', () => {
   if (!applicationInstanceAccepted) return
@@ -248,6 +290,7 @@ app.whenReady().then(async () => {
   applySavedNetworkProxy()
   registerIPCHandlers()
   registerMCPHandlers()
+  if (process.platform === 'darwin') installMacMenu()
   startupHasSettled = true
   createWindow()
   const windowsUpdateEnabled = isWindowsUpdateRuntimeEnabled(app.isPackaged, VITE_DEV_SERVER_URL)

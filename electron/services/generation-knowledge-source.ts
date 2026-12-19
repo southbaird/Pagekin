@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Connection, Table } from '@lancedb/lancedb'
 import type { EmbeddingSpaceIdentity, KnowledgeCorpusKind } from '../vector-store'
-import { isDocumentCopyIndexCurrent, tableSupportsField } from '../vector-store'
+import { isDocumentCopyIndexCurrent, KNOWLEDGE_COPY_MARKER, readKnowledgeCopy, tableSupportsField } from '../vector-store'
 
 import { firstOfEach, fullTextFilter, fullTextTerms, rankFullText } from '../../src/shared/full-text-search'
 import type { GenerationKnowledgeItem, GenerationKnowledgeSnapshot } from '../../src/shared/generation-knowledge'
@@ -113,7 +113,7 @@ function requestedTopK(input: KnowledgeSearch): number {
 function emptySnapshot(reader: Reader, query: string, topK: number): GenerationKnowledgeSnapshot {
   return { version: 1, state: 'empty', storageState: reader.state, query, topK, canonicalRevision: reader.canonicalRevision, documentsRevision: reader.documentsRevision, items: [] }
 }
-async function searchHits(reader: Reader, input: KnowledgeSearch, topK: number): Promise<{ row: Row; score: number }[]> {
+async function searchHits(reader: Reader, input: KnowledgeSearch, topK: number, includeReferenceText = false): Promise<{ row: Row; score: number }[]> {
   if (!reader.chunks) return []
   const staleDocIds = (await reader.documents!.query().toArray())
     .filter(doc => !isDocumentCopyIndexCurrent(reader.root, String(doc.id), doc.filePath))
@@ -135,7 +135,12 @@ async function searchHits(reader: Reader, input: KnowledgeSearch, topK: number):
       || input.queryVector.length !== active[0].vectorDimension) fail('SPACE_NOT_MATCHED')
     const table = await reader.connection!.openTable(active[0].tableName); await reader.pin(table)
     if (!['l2', 'cosine', 'dot'].includes(active[0].distanceMetric)) fail('SPACE_UNPROVEN')
-    const rows = await table.vectorSearch(input.queryVector).distanceType(active[0].distanceMetric as 'l2' | 'cosine' | 'dot').where(`\`corpusKind\` != 'reference'${documentFilter ? ` AND ${documentFilter}` : ''}`).limit(topK).toArray()
+    const vectorFilterParts = [
+      !includeReferenceText ? "`corpusKind` != 'reference'" : '',
+      documentFilter,
+    ].filter(Boolean)
+    const vectorQuery = table.vectorSearch(input.queryVector).distanceType(active[0].distanceMetric as 'l2' | 'cosine' | 'dot')
+    const rows = await (vectorFilterParts.length ? vectorQuery.where(vectorFilterParts.join(' AND ')) : vectorQuery).limit(topK).toArray()
     for (const hit of rows) {
       const canonical = await reader.chunks!.query().where(`id = ${quote(string(hit.id))}`).toArray()
       if (canonical.length !== 1 || ['docId', 'text', 'fileName', 'chunkIndex', 'totalChunks', 'corpusKind'].some(key => !isDeepStrictEqual(canonical[0][key], hit[key]))) fail('VECTOR_CANONICAL_MISMATCH')
@@ -147,14 +152,221 @@ async function searchHits(reader: Reader, input: KnowledgeSearch, topK: number):
   if (!hits.length) {
     const terms = fullTextTerms(input.query)
     const rows = await reader.chunks!.query().where(`${fullTextFilter(terms)}${documentFilter ? ` AND ${documentFilter}` : ''}`).toArray()
-    const candidates = rows.filter(row => corpus(row.corpusKind) !== 'reference').map(row => ({ row, text: string(row.text), fileName: string(row.fileName) }))
-    const corpusFilter = await tableSupportsField(reader.chunks!, 'corpusKind') ? "`corpusKind` != 'reference'" : ''
+    const candidates = rows
+      .filter(row => includeReferenceText || corpus(row.corpusKind) !== 'reference')
+      .map(row => ({ row, text: string(row.text), fileName: string(row.fileName) }))
+    const corpusFilter = !includeReferenceText && await tableSupportsField(reader.chunks, 'corpusKind')
+      ? "`corpusKind` != 'reference'" : ''
     const ranked = rankFullText(candidates, terms, await reader.chunks!.countRows([corpusFilter, documentFilter].filter(Boolean).join(' AND ') || undefined))
     hits = firstOfEach(ranked, ({ row }) => JSON.stringify([string(row.row.docId), row.text])).slice(0, topK).map(({ row }) => ({ row: row.row, score: 0.5 }))
   }
   if (new Set(hits.map(hit => hit.row.id)).size !== hits.length) fail('DUPLICATE_CHUNK')
   return hits
 }
+
+export async function listStoredKnowledgeDocuments(projectStorageRoot: string) {
+  return readStable(projectStorageRoot, async reader => {
+    const rows = await reader.documents?.query().toArray() ?? []
+    return rows.map(row => ({
+      id: string(row.id),
+      fileName: string(row.fileName),
+      importedAt: typeof row.importedAt === 'string' ? row.importedAt : '',
+      chunkCount: integer(row.chunkCount),
+      corpusKind: corpus(row.corpusKind ?? undefined),
+    }))
+  })
+}
+
+export async function getStoredKnowledgeIndexStats(projectStorageRoot: string): Promise<{
+  storageState: GenerationKnowledgeSnapshot['storageState']
+  documentCount: number
+  totalChunks: number
+  vectorDimension: number
+  hasVectors: boolean
+  vectorlessCount: number
+  activeModelFingerprint: string | null
+}> {
+  return readStable(projectStorageRoot, async reader => {
+    if (!reader.chunks || !reader.documents) {
+      return {
+        storageState: reader.state,
+        documentCount: 0,
+        totalChunks: 0,
+        vectorDimension: 0,
+        hasVectors: false,
+        vectorlessCount: 0,
+        activeModelFingerprint: null,
+      }
+    }
+    const documentCount = await reader.documents.countRows()
+    const totalChunks = await reader.chunks.countRows()
+    const bytes = registryBytes(reader.root)
+    let activeSpace: {
+      tableName: string
+      vectorDimension: number
+      modelFingerprint: string
+    } | null = null
+    if (bytes) {
+      try {
+        const { validateRegistry } = await import('../vector-store')
+        const registry = validateRegistry(JSON.parse(bytes))
+        const matched = registry.spaces.find(
+          space => space.generation === registry.activeGeneration && space.status === 'active' && reader.names.includes(space.tableName),
+        )
+        if (matched) {
+          activeSpace = {
+            tableName: matched.tableName,
+            vectorDimension: matched.vectorDimension,
+            modelFingerprint: matched.modelFingerprint,
+          }
+        }
+      } catch {
+        activeSpace = null
+      }
+    }
+    if (!activeSpace) {
+      return {
+        storageState: reader.state,
+        documentCount,
+        totalChunks,
+        vectorDimension: 0,
+        hasVectors: false,
+        vectorlessCount: totalChunks,
+        activeModelFingerprint: null,
+      }
+    }
+    const vectorTable = await reader.connection!.openTable(activeSpace.tableName)
+    await reader.pin(vectorTable)
+    const canonicalIds = new Set(
+      (await reader.chunks.query().select(['id']).toArray()).map(row => string(row.id)),
+    )
+    const vectorRows = await vectorTable.query().select(['id', 'vector']).toArray()
+    const vectorizedIds = new Set<string>()
+    for (const row of vectorRows) {
+      const vec = row.vector
+      const length = Array.isArray(vec)
+        ? vec.length
+        : ArrayBuffer.isView(vec) && 'length' in vec
+          ? Number((vec as { length: number }).length)
+          : 0
+      if (length === activeSpace.vectorDimension && typeof row.id === 'string') {
+        vectorizedIds.add(row.id)
+      }
+    }
+    let vectorlessCount = 0
+    for (const id of canonicalIds) {
+      if (!vectorizedIds.has(id)) vectorlessCount += 1
+    }
+    return {
+      storageState: reader.state,
+      documentCount,
+      totalChunks,
+      vectorDimension: activeSpace.vectorDimension,
+      hasVectors: true,
+      vectorlessCount,
+      activeModelFingerprint: activeSpace.modelFingerprint,
+    }
+  })
+}
+
+export async function readStoredKnowledgeDocument(
+  projectStorageRoot: string,
+  identifier: { docId?: string; fileName?: string },
+): Promise<{
+  found: boolean
+  docId?: string
+  fileName?: string
+  importedAt?: string
+  chunkCount?: number
+  corpusKind?: KnowledgeCorpusKind
+  contentSource?: 'project-copy' | 'chunks-fallback'
+  available?: boolean
+  edited?: boolean
+  indexStatus?: 'current' | 'stale' | 'unavailable'
+  contentHash?: string
+  content?: string
+}> {
+  return readStable(projectStorageRoot, async reader => {
+    if (!reader.documents || !reader.chunks) return { found: false }
+    const docs = await reader.documents.query().toArray()
+    const targetId = identifier.docId?.trim() || ''
+    const targetName = identifier.fileName?.trim() || ''
+    const stripExt = (name: string) => name.replace(/\.[^.]+$/, '')
+    const matched = targetId
+      ? docs.find(doc => String(doc.id) === targetId)
+      : docs.find(doc => String(doc.fileName) === targetName)
+        ?? docs.find(doc => stripExt(String(doc.fileName)) === stripExt(targetName))
+    if (!matched) return { found: false }
+
+    const docId = string(matched.id)
+    const fileName = string(matched.fileName)
+    const importedAt = typeof matched.importedAt === 'string' ? matched.importedAt : ''
+    const chunkCount = integer(matched.chunkCount)
+    const corpusKind = corpus(matched.corpusKind ?? undefined)
+
+    if (typeof matched.filePath === 'string' && matched.filePath.startsWith(KNOWLEDGE_COPY_MARKER)) {
+      const copy = readKnowledgeCopy(reader.root, docId)
+      if (copy) {
+        const currentHash = hash(copy.content)
+        return {
+          found: true,
+          docId,
+          fileName,
+          importedAt,
+          chunkCount,
+          corpusKind,
+          contentSource: 'project-copy',
+          available: true,
+          edited: copy.edited,
+          indexStatus: !copy.indexDirty && currentHash === copy.indexedHash ? 'current' : 'stale',
+          contentHash: currentHash,
+          content: copy.content,
+        }
+      }
+    }
+
+    const chunkRows = await reader.chunks.query().where(`\`docId\` = ${quote(docId)}`).toArray()
+    const ordered = chunkRows.sort((left, right) => integer(left.chunkIndex) - integer(right.chunkIndex))
+    const content = ordered.map(row => string(row.text)).join('\n\n')
+    return {
+      found: true,
+      docId,
+      fileName,
+      importedAt,
+      chunkCount,
+      corpusKind,
+      contentSource: 'chunks-fallback',
+      available: false,
+      edited: false,
+      indexStatus: 'unavailable',
+      contentHash: hash(content),
+      content,
+    }
+  })
+}
+
+/** Interactive searches include reference material and use the stored canonical text. */
+export async function searchStoredKnowledge(
+  input: Pick<KnowledgeSearch, 'projectStorageRoot' | 'query' | 'topK' | 'queryVector' | 'embeddingSpace'> & {
+    includeReference?: boolean
+  },
+) {
+  const topK = requestedTopK(input)
+  const includeReference = input.includeReference !== false
+  if (!input.queryVector && fullTextTerms(input.query).length === 0) return []
+  return readStable(input.projectStorageRoot, async reader =>
+    (await searchHits(reader, input, topK, includeReference)).map(({ row, score }) => ({
+      chunkId: string(row.id),
+      documentId: string(row.docId),
+      chunkIndex: integer(row.chunkIndex),
+      fileName: string(row.fileName),
+      corpusKind: corpus(row.corpusKind ?? undefined),
+      score,
+      text: string(row.text),
+    })),
+  )
+}
+
 export async function captureGenerationKnowledge(input: KnowledgeSearch): Promise<GenerationKnowledgeSnapshot> {
   const topK = requestedTopK(input)
   return readStable(input.projectStorageRoot, async reader => {

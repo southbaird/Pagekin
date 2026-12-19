@@ -15,6 +15,7 @@ import KnowledgeIndexSection from '../knowledge/KnowledgeIndexSection'
 import { isComposing, isModalOpen } from '../shortcut-keys'
 import AboutSection from './AboutSection'
 import AppearanceSection from './AppearanceSection'
+import McpSection from './McpSection'
 import ModelsSection from './ModelsSection'
 import RerankSection from './RerankSection'
 import ProxySection from './ProxySection'
@@ -84,6 +85,8 @@ function PageBody({ page }: { page: SettingsSection }) {
   switch (page) {
     case 'llm':
       return <ModelsSection purposes={['generation', 'refinement', 'summary']} header={action => <PageHeader page="llm" action={action} />} />
+    case 'mcp':
+      return <McpSection header={action => <PageHeader page="mcp" action={action} />} />
     case 'embedding':
       return (
         <>

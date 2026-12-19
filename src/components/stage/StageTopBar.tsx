@@ -11,7 +11,7 @@ import { Button } from '../ui/Button'
 import { Menu, type MenuGroupSpec } from '../ui/Menu'
 import DailyGoal from './DailyGoal'
 import RunCapsule from './RunCapsule'
-import { commandLabel } from './shortcut-keys'
+import { commandLabel, IS_MAC } from './shortcut-keys'
 
 
 interface StageTopBarProps {
@@ -25,6 +25,7 @@ interface StageTopBarProps {
 
 function WindowControls() {
   const text = useLocaleStore(s => s.text)
+  if (IS_MAC) return null
   return (
     <div className="stage-window-controls">
       <button type="button" aria-label={text('最小化', 'Minimize', '最小化')} onClick={() => void ipc.invoke('window:minimize')}>

@@ -18,6 +18,12 @@ import type BetterSqlite3 from 'better-sqlite3'
 
 let projectDb: BetterSqlite3.Database | null = null
 let currentProjectPath: string | null = null
+let projectConnectionId = 0
+let dataVersionAtOpen: number | null = null
+
+function readDataVersion(database: BetterSqlite3.Database): number {
+  return database.pragma('data_version', { simple: true }) as number
+}
 
 export function createProjectDatabase(projectPath: string, importSourceSecret?: Buffer): void {
   const file = getNewProjectDatabasePath(projectPath)
@@ -43,10 +49,13 @@ export function initProjectDatabase(projectPath: string, upgraded?: VerifiedProj
     }
     database.pragma('journal_mode = WAL')
     database.pragma('foreign_keys = ON')
+    const initialDataVersion = readDataVersion(database)
     fenceProjectSession(database)
     const admission = upgraded?.ledgerNeedsAdmission === false ? { sealedRootCount: 0 } : admitGenerationLedger(database)
     projectDb = database
     currentProjectPath = projectPath
+    projectConnectionId++
+    dataVersionAtOpen = initialDataVersion
     return admission
   } catch (error) {
     database?.close(); deactivateProjectData(projectPath); throw error
@@ -85,6 +94,7 @@ export function closeProjectDatabase(): void {
   const closingProjectPath = currentProjectPath
   projectDb = null
   currentProjectPath = null
+  dataVersionAtOpen = null
   if (closingProjectPath) deactivateProjectData(closingProjectPath)
   closingDatabase?.close()
 }
@@ -95,6 +105,13 @@ export function getProjectDb(): BetterSqlite3.Database | null {
 
 export function getCurrentProjectPath(): string | null {
   return currentProjectPath
+}
+
+/** SQLite's data_version changes on this handle when a different connection commits. */
+export function getProjectDataVersion(): { connectionId: number; version: number; changedSinceOpen: boolean } | null {
+  if (!projectDb || dataVersionAtOpen === null) return null
+  const version = readDataVersion(projectDb)
+  return { connectionId: projectConnectionId, version, changedSinceOpen: version !== dataVersionAtOpen }
 }
 
 export function fenceProjectSession(db: BetterSqlite3.Database): void {

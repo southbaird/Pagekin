@@ -9,6 +9,8 @@ import { currentInterfaceLocale, useLocaleStore } from '../stores/locale-store'
 import { failureText, reasonOf, titledFailure } from '../i18n/app-errors'
 import { note, type AuthorNote } from '../shared/failure'
 import { promptCatalog } from './prompt-templates'
+import { ipc } from './ipc-client'
+import { watchProjectDatabase } from './project-database-refresh'
 import {
   projectSessionContextFromProject,
   sameProjectSessionContext,
@@ -157,6 +159,7 @@ export function initProjectService(): void {
     ))
   )
 
+  if (ipc.isElectron) disposers.push(watchProjectDatabase())
   console.log('[ProjectService] 已初始化，事件监听已注册')
 }
 

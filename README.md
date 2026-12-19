@@ -242,6 +242,8 @@ winget install --id EthanYoQ.Pagekin --exact --source winget
 
 ### macOS（Apple Silicon 与 Intel）
 
+本分支提供 [Mac 版书童 MCP 使用说明](docs/macos-mcp.md)，包含接入客户端、连接外部工具和本地验证步骤。
+
 ```text
 ai-novel-writer-mac-arm64-<版本号>-installer.dmg
 ai-novel-writer-mac-x64-<版本号>-installer.dmg

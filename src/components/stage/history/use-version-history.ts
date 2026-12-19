@@ -3,6 +3,7 @@ import { reopenFinalizedChapter } from '../../../services/chapter-reopen'
 import { ipc } from '../../../services/ipc-client'
 import { countDraftUnits } from '../../../shared/draft-units'
 import type { DraftStatus } from '../../../shared/draft-status'
+import { globalEventBus } from '../../../shared/event-bus'
 import { LatestRequestGate } from '../../../shared/latest-request-gate'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { resultFailure, authorErrorOr, catalogNote } from '../../../i18n/app-errors'
@@ -11,6 +12,7 @@ import { note } from '../../../shared/failure'
 import { useProjectStore } from '../../../stores/project-store'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { projectSessionContextFromProject, sameProjectSessionContext } from '../../../shared/project-session-context'
+import { shouldRefreshBlueprints } from '../../editor/blueprint-refresh'
 import { captureProjectSession, isProjectSessionCurrent, isProjectSessionPath } from '../../project-session-gate'
 
 export type VersionKind = 'draft' | 'refined' | 'final' | 'superseded'
@@ -53,24 +55,27 @@ export function useVersionHistory(projectKey: string) {
   const [chapters, setChapters] = useState<VersionChapter[]>([])
   const [selectedChapter, setSelectedChapter] = useState<number | null>(null)
   const [loaded, setLoaded] = useState<LoadedVersions | null>(null)
+  const chapterReads = useRef(new LatestRequestGate())
   const versionReads = useRef(new LatestRequestGate())
   const [loading, setLoading] = useState(true)
 
-  const loadChapters = useCallback(async () => {
+  const loadChapters = useCallback(async (quiet = false) => {
     const projectSession = captureProjectSession(currentProject)
     if (!projectSession || !isProjectSessionPath(projectSession, projectKey)) return
-    setLoading(true)
+    const request = chapterReads.current.begin()
+    const latest = () => chapterReads.current.isLatest(request) && isProjectSessionCurrent(projectSession)
+    if (!quiet) setLoading(true)
     try {
       const blueprints = await ipc.invokeWithProjectSession(projectSession, 'db:blueprint-get-all', projectSession.projectPath)
-      if (!isProjectSessionCurrent(projectSession)) return
+      if (!latest()) return
       setChapters(blueprints.map(blueprint => ({
         number: blueprint.chapterNumber,
         title: blueprint.title || text(`第 ${blueprint.chapterNumber} 章`, `Chapter ${blueprint.chapterNumber}`, `第${blueprint.chapterNumber}章`),
       })))
     } catch {
-      if (isProjectSessionCurrent(projectSession)) setChapters([])
+      if (latest() && !quiet) setChapters([])
     } finally {
-      if (isProjectSessionCurrent(projectSession)) setLoading(false)
+      if (latest()) setLoading(false)
     }
   }, [currentProject, projectKey, text])
 
@@ -115,6 +120,14 @@ export function useVersionHistory(projectKey: string) {
     Promise.resolve().then(() => { if (mounted) void loadVersions(selectedChapter) })
     return () => { mounted = false }
   }, [loadVersions, selectedChapter, sessionLease])
+
+  useEffect(() => globalEventBus.on('REFRESH_RESOURCE', ({ projectSession, resources }) => {
+    if (!isProjectSessionCurrent(projectSession) || !isProjectSessionPath(projectSession, projectKey)) return
+    if (shouldRefreshBlueprints(resources)) void loadChapters(true)
+    if (selectedChapter !== null && (resources.includes('drafts') || resources.includes('all'))) {
+      void loadVersions(selectedChapter)
+    }
+  }), [loadChapters, loadVersions, projectKey, selectedChapter])
 
   const reloadVersions = useCallback(() => {
     if (selectedChapter === null) return

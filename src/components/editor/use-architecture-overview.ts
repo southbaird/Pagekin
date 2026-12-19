@@ -255,7 +255,13 @@ export function useArchitectureOverview(projectKey: string) {
     const unsub5 = globalEventBus.on('PLANNING_RECOVERY_CHANGED', ({ projectSession }) => {
       if (isProjectSessionCurrent(projectSession)) void loadStatus()
     })
-    return () => { unsub3(); unsub4(); unsub5() }
+    const offResources = globalEventBus.on('REFRESH_RESOURCE', ({ projectSession, resources }) => {
+      if (!isProjectSessionCurrent(projectSession) || !isProjectSessionPath(projectSession, projectKey)) return
+      if (!resources.includes('architecture') && !resources.includes('all')) return
+      void loadStatus()
+      void loadCharacterRosterStatus()
+    })
+    return () => { unsub3(); unsub4(); unsub5(); offResources() }
   }, [currentProject, loadCharacterRosterStatus, loadStatus, projectKey])
 
   const openArchFile = async (f: typeof ARCH_FILES[number]) => {

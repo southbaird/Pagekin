@@ -384,8 +384,8 @@ export class DraftRepository {
         return openReopenDraft(db, chapterNumber)
     }
 
-    static listByChapter(chapterNumber: number): DraftMeta[] {
-        const db = getProjectDb()
+    /** 列出章节的所有草稿（不含正文，按版本升序） */
+    static listByChapter(chapterNumber: number, db = getProjectDb()): DraftMeta[] {
         if (!db) return []
 
         const rows = db.prepare(`

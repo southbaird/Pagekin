@@ -4,7 +4,7 @@ import { IPC_HANDLER_FAILED, importFailureRecord, registeredErrorCode, wireNote 
 import { failureCode, type WireFailure } from '../../src/shared/failure'
 import { isProjectSessionContext } from '../../src/shared/project-session-context'
 import { handle } from '../ipc/handle'
-import { closeProjectDatabase, getCurrentProjectPath, getProjectDb } from '../database'
+import { closeProjectDatabase, getCurrentProjectPath, getProjectDataVersion, getProjectDb } from '../database'
 import { stopPortableExports } from '../services/portable-export-host'
 import type { MainGenerationRunHandle } from '../../src/services/generation/generation-runtime'
 import { assertGenerationSourcesCurrent, assertGenerationSynopsisCommit, commitGenerationPlotOutlineAuthorEdit, commitGenerationBlueprintAuthorEdit, assertImportGenerationSourcesCurrent, openCurrentGenerationOwner, recordGenerationDirectoryCommit, recordGenerationPlotOutlineCommit, withGenerationAgentChildEffect } from './generation-controller'
@@ -172,6 +172,11 @@ export function registerDatabaseController() {
     closeProjectDatabase()
     projectAccess.invalidateCurrentSession()
     return { success: true }
+  })
+
+  unexplained.handle('db:project-data-version', (_event, expectedProjectPath: string) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    return getProjectDataVersion()
   })
 
   projectCore.handle('db:project-core-get', async (_event, expectedProjectPath: string) => {

@@ -6,7 +6,8 @@ import electron from 'vite-plugin-electron/simple';
 import electronRenderer from 'vite-plugin-electron-renderer';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 
 // ESM 中不存在 __dirname，需要用 import.meta.url 来模拟
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -27,12 +28,14 @@ export default defineConfig({
         main: 'electron/main.ts',
         'portable-export-worker': 'electron/services/portable-export-worker.ts',
         'project-sqlite-worker': 'electron/services/project-sqlite-worker.ts',
+        'pagekin-mcp-server': 'electron/mcp/pagekin-mcp-server.ts',
       },
       vite: {
         build: {
           // 强制输出 CommonJS，保证 better-sqlite3 等 native 模块能正常加载
           rollupOptions: {
-            external: ['better-sqlite3', '@lancedb/lancedb', 'yauzl'],
+            // Keep the SDK's CommonJS subprocess dependencies intact in the packaged ESM runtime.
+            external: ['better-sqlite3', '@lancedb/lancedb', 'yauzl', 'proper-lockfile', /^@modelcontextprotocol\/sdk\//],
             output: {
               format: 'cjs'
             }
@@ -63,6 +66,8 @@ export default defineConfig({
     entries: ['index.html', 'src/**/*.{ts,tsx}']
   },
   test: {
+    // macOS exposes /var via a symlink. Project validation requires physical paths.
+    env: process.platform === 'darwin' ? { TMPDIR: realpathSync.native(tmpdir()) } : {},
     // Test copy must not follow the operating-system locale of a CI runner.
     setupFiles: ['test/setup-locale.ts', 'test/setup-buffer-equality.ts'],
     // Windows 上真实安全文件层的用例要用 helper exe，先按需编译。

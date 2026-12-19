@@ -12,7 +12,7 @@ import { IPC_HANDLER_FAILED, registeredErrorCode, wireNote } from '../../src/i18
 import type { MessageKey } from '../../src/i18n/messages/en-US'
 import { authorOwned, failureCode, type FailureCode, type WireFailure, type WireNote } from '../../src/shared/failure'
 import { isReasoningMapping, reasoningAdapterFitsProtocol } from '../../src/shared/reasoning-types'
-import { isLocalModelEndpoint } from '../../src/shared/provider-presets'
+import { acquireModelConfigLock } from '../utils/model-config-lock'
 import { modelProtocolTraits } from '../../src/shared/model-protocols'
 import { embeddingBaseUrlFor } from '../llm/openai-responses-provider'
 import { connectionFailureCode } from '../../src/shared/connection-failure'
@@ -20,20 +20,11 @@ import { sameModelIdentity, withLearnedContextWindow } from '../../src/shared/mo
 import { assignStageModel, availableGenerationModelId, isModelStage, parseStageModelIds, removeModelFromStages } from '../../src/shared/model-stage-routing'
 import type { RerankFailure } from '../../src/shared/knowledge-ranking'
 import { RerankError, requestOrder } from '../rerank'
-import { LLMFactory } from '../llm/llm-factory'
-import { resolveGenerationParameters } from '../llm/generation-parameter-policy'
+import { connectionTestTimeoutMs, probeGenerationConnection } from '../llm/generation-connection-test'
 import { ModelExecutionLeaseRegistry } from '../services/model-execution-lease'
 import { ModelDiscoveryService } from '../services/model-discovery-service'
 import { failedAtProxy } from '../network-proxy'
 import { handle } from '../ipc/handle'
-
-const CONNECTION_TEST_MAX_TOKENS = 1024
-const LOCAL_CONNECTION_TEST_TIMEOUT_MS = 120_000
-const CLOUD_CONNECTION_TEST_TIMEOUT_MS = 30_000
-
-function connectionTestTimeoutMs(model: ModelProfile): number {
-  return isLocalModelEndpoint(model) ? LOCAL_CONNECTION_TEST_TIMEOUT_MS : CLOUD_CONNECTION_TEST_TIMEOUT_MS
-}
 
 const RERANK_TEST_NOTES = {
   timeout: 'error.rerankTestTimeout',
@@ -99,7 +90,9 @@ function withStoredLearnedWindow(incoming: ModelProfile, stored: ModelProfile | 
 }
 
 function rememberContextWindow(snapshot: ModelProfile, windowTokens: number): void {
+  let release: (() => void) | undefined
   try {
+    release = acquireModelConfigLock(MODELS_CONFIG_PATH)
     const models = loadModelConfigsForUpdate()
     const idx = models.findIndex((m) => m.id === snapshot.id)
     if (idx < 0 || !sameModelIdentity(models[idx], snapshot)) return
@@ -109,6 +102,8 @@ function rememberContextWindow(snapshot: ModelProfile, windowTokens: number): vo
     saveModelConfigs(models)
   } catch (error) {
     console.error('[AI Novel Writer] Could not remember the learned context window.', error)
+  } finally {
+    release?.()
   }
 }
 
@@ -159,7 +154,9 @@ export function registerLLMController() {
   })
 
   handle('llm:save-model', async (_event, model: ModelProfile) => {
+    let release: (() => void) | undefined
     try {
+      release = acquireModelConfigLock(MODELS_CONFIG_PATH)
       if (model.reasoningMapping !== undefined && (!isReasoningMapping(model.reasoningMapping)
         || !reasoningAdapterFitsProtocol(model.protocol, model.reasoningMapping.adapter))) {
         throw new Error('INVALID_REASONING_MAPPING')
@@ -172,13 +169,17 @@ export function registerLLMController() {
       return { success: true }
     } catch (error) {
       return settingsFailure(error)
+    } finally {
+      release?.()
     }
   })
 
   handle('llm:delete-model', async (_event, modelId: string) => {
     let originalConfig: GlobalConfig | undefined
     let configChanged = false
+    let release: (() => void) | undefined
     try {
+      release = acquireModelConfigLock(MODELS_CONFIG_PATH)
       const modelsRead = tryReadJsonFile<StoredModelProfile[]>(MODELS_CONFIG_PATH)
       if (modelsRead.status === 'error') throw new Error('LLM_MODEL_CONFIG_CORRUPT', { cause: modelsRead.error })
       const originalModels = modelsRead.status === 'ok' ? normalizeModelProfiles(modelsRead.value) : []
@@ -230,6 +231,8 @@ export function registerLLMController() {
       }
     } catch (error) {
       return settingsFailure(error)
+    } finally {
+      release?.()
     }
   })
 
@@ -313,27 +316,13 @@ export function registerLLMController() {
     try {
       if (model.purposes?.includes('rerank')) return await testRerankConnection(model)
 
-      const messages = [{ role: 'user', content: 'Say "hello" and nothing else.' }]
-      const provider = LLMFactory.getProvider(model)
-
       if (model.purposes?.includes('embedding')) {
         const embeddingProtocol = modelProtocolTraits(model.protocol).embedding
         if (embeddingProtocol === null) return testFailure(wireNote('error.connectionTestEmbeddingUnsupported'))
         const { generateEmbeddings } = await import('../embedding')
         await generateEmbeddings(['hello'], embeddingProtocol, { ...model, baseUrl: embeddingBaseUrlFor(model.protocol, model.baseUrl) }, undefined, undefined, deadline.signal)
       } else {
-        const res = await provider.generate(
-          model,
-          messages,
-          {
-            ...resolveGenerationParameters(model, {
-              maxTokens: CONNECTION_TEST_MAX_TOKENS,
-              reasoningStage: 'general',
-              creativeStrategy,
-            }),
-            signal: deadline.signal,
-          },
-        )
+        const res = await probeGenerationConnection(model, deadline.signal, creativeStrategy)
         if (deadline.signal.aborted) return timedOut()
         if (!res.success) return providerConnectionFailure(res)
       }

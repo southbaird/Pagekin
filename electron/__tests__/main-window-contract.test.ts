@@ -7,11 +7,13 @@ function source(file: string) {
 }
 
 describe('Electron main window chrome contract', () => {
-  it('uses native controls only for diagnostic windows and keeps the writer title bar in the normal workspace', () => {
+  it('uses native macOS traffic lights alongside the writer title bar and keeps diagnostic frames', () => {
     const main = source('electron/main.ts')
 
-    expect(main).toMatch(/frame:\s*Boolean\(startupBlockedCode\)/)
-    expect(main).not.toMatch(/titleBarStyle:\s*'hiddenInset'/)
+    expect(main).toContain("frame: process.platform === 'darwin' || Boolean(startupBlockedCode)")
+    expect(main).toContain("titleBarStyle: 'hidden'")
+    expect(main).toContain('trafficLightPosition:')
+    expect(source('src/components/stage/StageTopBar.tsx')).toContain('if (IS_MAC) return null')
   })
 
   it('uses the narrow Windows GPU-process workaround without weakening the renderer sandbox', () => {

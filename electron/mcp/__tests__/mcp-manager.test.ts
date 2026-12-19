@@ -17,7 +17,7 @@ let fixtureRoot = ''
 let velaHome = ''
 let mcpManager: Manager
 
-function createMcpProcess(options: { initializeError?: unknown; failToStart?: boolean; neverRespond?: boolean } = {}) {
+function createMcpProcess(options: { initializeError?: unknown; failToStart?: boolean; neverRespond?: boolean; toolName?: string; failToolCall?: boolean } = {}) {
   const processEmitter = new EventEmitter()
   const stdout = new EventEmitter()
   const stderr = new EventEmitter()
@@ -35,10 +35,10 @@ function createMcpProcess(options: { initializeError?: unknown; failToStart?: bo
         ? { error: { message: options.initializeError } }
         : {
             result: request.method === 'tools/list'
-              ? { tools: [] }
+              ? { tools: options.toolName ? [{ name: options.toolName }] : [] }
               : request.method === 'resources/list'
                 ? { resources: [] }
-                : {},
+                : request.method === 'tools/call' ? { isError: options.failToolCall, content: [] } : {},
           }
       queueMicrotask(() => {
         stdout.emit('data', Buffer.from(`${JSON.stringify({
@@ -231,6 +231,20 @@ describe('MCP trusted configuration boundary', () => {
     expect(JSON.stringify(result)).not.toMatch(/SECRET_(?:COMMAND|ARGUMENT|ENV|URL)_MARKER/u)
   })
 
+  it('preserves private URLs and headers when editing without sending either to the renderer', async () => {
+    const url = 'https://example.invalid/secret-path?key=secret-token'
+    const headers = { Authorization: 'secret-header' }
+    await mcpManager.saveServer({ id: 'remote', transport: 'http', url, headers })
+    const editable = await mcpManager.getEditableServers()
+    expect(JSON.stringify(editable)).not.toContain('secret-')
+    expect(editable.servers[0]).toMatchObject({ urlOrigin: 'https://example.invalid', headersKeys: ['Authorization'] })
+    await mcpManager.saveServer({ id: 'remote', originalId: 'remote', transport: 'http', disabled: true, keepExistingUrl: true, keepExistingHeaders: true })
+    expect(JSON.parse(fs.readFileSync(mcpManager.getDefaultConfigPath(), 'utf8')).mcpServers.remote).toMatchObject({ url, headers, disabled: true })
+    await expect(mcpManager.saveServer({
+      id: 'remote', originalId: 'remote', transport: 'http', url: 'https://other.invalid', keepExistingHeaders: true,
+    })).rejects.toThrow('MCP_CONFIG_INVALID')
+  })
+
   it('rejects an id that was not loaded from the trusted config', async () => {
     await expect(mcpManager.connect('unconfigured')).rejects.toThrow('MCP_SERVER_NOT_CONFIGURED')
     expect(spawnMock).not.toHaveBeenCalled()
@@ -312,6 +326,25 @@ describe('MCP trusted configuration boundary', () => {
     })
   })
 
+  it('counts outbound calls including MCP tool errors and excludes connection handshakes', async () => {
+    const { readProtocolUsage } = await import('../../services/protocol-usage')
+    const options = { toolName: 'search', failToolCall: false }
+    writeConfig({ mcpServers: { fixture: { command: 'node' } } })
+    spawnMock.mockReturnValue(createMcpProcess(options))
+    await mcpManager.loadConfig()
+    await mcpManager.connect('fixture')
+    expect(readProtocolUsage(velaHome, { period: 'all' }).entries).toHaveLength(0)
+    const args = { text: 'PRIVATE_FIXTURE_TEXT' }
+    expect((await mcpManager.callTool('fixture', 'search', args)).success).toBe(true)
+    options.failToolCall = true
+    expect((await mcpManager.callTool('fixture', 'search', args)).success).toBe(false)
+    const report = readProtocolUsage(velaHome, { period: 'all' })
+    expect(report.entries.map(({ source, operation, outcome }) => [source, operation, outcome])).toEqual([
+      ['mcp-client', 'search', 'failure'], ['mcp-client', 'search', 'success'],
+    ])
+    expect(JSON.stringify(report)).not.toContain(args.text)
+  })
+
   it('times out initialization without leaving the connection pending', async () => {
     vi.useFakeTimers()
     writeConfig({ mcpServers: { silent: { command: 'node' } } })
@@ -324,5 +357,60 @@ describe('MCP trusted configuration boundary', () => {
     expect(mcpManager.getServersStatus()).toEqual([
       expect.objectContaining({ id: 'silent', status: 'error' }),
     ])
+  })
+
+  it('saves, edits, deletes servers, and imports external Codex/Antigravity configs', async () => {
+    await mcpManager.saveServer({
+      id: 'memory',
+      transport: 'stdio',
+      command: 'node',
+      args: ['memory.js'],
+      env: { SECRET_KEY: 'top-secret' },
+    })
+
+    const editable = await mcpManager.getEditableServers()
+    expect(editable.success).toBe(true)
+    expect(editable.servers).toEqual([
+      expect.objectContaining({
+        id: 'memory',
+        transport: 'stdio',
+        command: 'node',
+        argsCount: 1,
+        envKeys: ['SECRET_KEY'],
+        disabled: false,
+      }),
+    ])
+    expect(JSON.stringify(editable)).not.toMatch(/top-secret|memory\.js/u)
+    await expect(mcpManager.saveServer({
+      id: 'memory', originalId: 'memory', transport: 'stdio', command: 'other', keepExistingArgs: true,
+    })).rejects.toThrow('MCP_CONFIG_INVALID')
+
+    await mcpManager.saveServer({ originalId: 'memory', id: 'memory', transport: 'stdio', command: 'node', keepExistingArgs: true, keepExistingEnv: true, disabled: true })
+    await expect(mcpManager.connect('memory')).rejects.toThrow('MCP_SERVER_NOT_CONFIGURED')
+    expect(JSON.parse(fs.readFileSync(mcpManager.getDefaultConfigPath(), 'utf8')).mcpServers.memory.env.SECRET_KEY).toBe('top-secret')
+
+    const fakeHome = path.join(fixtureRoot, 'fake-home')
+    fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true })
+    fs.writeFileSync(path.join(fakeHome, '.codex', 'config.toml'), [
+      '[mcp_servers.docs]',
+      'command = "npx"',
+      'args = ["-y", "@example/docs-mcp"]',
+      '',
+      '[mcp_servers.docs.env]',
+      'DOCS_TOKEN = "abc"',
+    ].join('\n'), 'utf8')
+
+    const discovered = mcpManager.discoverExternalConfigs({ homeDir: fakeHome, appDataDir: fakeHome, platform: 'linux' })
+    expect(discovered).toEqual([
+      expect.objectContaining({ source: 'codex', id: 'docs', transport: 'stdio', alreadyConfigured: false }),
+    ])
+
+    const imported = await mcpManager.importExternalServer('codex', 'docs', { homeDir: fakeHome, appDataDir: fakeHome, platform: 'linux' })
+    expect(imported).toEqual({ success: true, importedId: 'docs' })
+
+    expect(JSON.parse(fs.readFileSync(mcpManager.getDefaultConfigPath(), 'utf8')).mcpServers.docs.env.DOCS_TOKEN).toBe('abc')
+    await mcpManager.deleteServer('memory')
+    const afterDelete = await mcpManager.getEditableServers()
+    expect(afterDelete.servers.map(s => s.id)).toEqual(['docs'])
   })
 })

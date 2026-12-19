@@ -279,10 +279,14 @@ function comparisonDatabase(sourceCopy, root) {
     if (fs.existsSync(file)) fs.copyFileSync(file, path.join(copied, name))
   }
   const snapshot = path.join(root, 'sql-comparison.db')
-  execFileSync(macMode ? 'python3' : 'python', ['-c', `import sqlite3,sys
-source=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)
+  // macOS SQLite needs to create WAL sidecars even for a read-only backup.
+  // Open only the disposable copy with mode=rw, then prohibit SQL writes.
+  execFileSync(macMode ? 'python3' : 'python', ['-c', `import pathlib,sqlite3,sys
+source=sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri()+'?mode=rw',uri=True)
+source.execute('PRAGMA query_only=ON')
 target=sqlite3.connect(sys.argv[2])
 source.backup(target)
+target.execute('PRAGMA journal_mode=DELETE')
 target.close(); source.close()`, path.join(copied, 'vela.db'), snapshot])
   return snapshot
 }

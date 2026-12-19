@@ -13,6 +13,7 @@
 @import './styles/stage-forms.css';
 @import './styles/stage-setup.css';
 @import './styles/stage-settings.css';
+@import './styles/stage-mcp.css';
 @import './run/run-sheet.css';
 @import './architecture/architecture.css';
 @import './characters/characters.css';

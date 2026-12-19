@@ -17,6 +17,7 @@ export interface SettingsPageSpec {
 export const SETTINGS_GROUPS: readonly { id: string; name: Pair; pages: readonly SettingsPageSpec[] }[] = [
   { id: 'common', name: ['常用', 'Common', '基本'], pages: [
     { id: 'llm', required: { missing: models => !models.defaultModelId }, name: ['AI 模型', 'AI models', 'AIモデル'], lede: ['写作、审稿、修稿都用这里的模型。标为默认的会预先选好，每次运行前仍可临时换。', 'Writing, reviews and revisions use these models. The default is preselected and can be changed before each run.', '執筆、レビュー、改稿にはここで設定したモデルを使います。デフォルトモデルがあらかじめ選ばれますが、実行前にその回だけ変更できます。'] },
+    { id: 'mcp', name: ['MCP 服务', 'MCP servers', 'MCP サーバー'], lede: ['接入后，客户端可以读取和修改作品与设置。请只授权可信的客户端。', 'Connected clients can read and change your books and settings. Only configure trusted clients.', '連携先は作品と設定を読み書きできます。信頼できるクライアントだけを接続してください。'] },
     { id: 'embedding', required: { missing: models => !models.defaultEmbeddingModelId }, name: ['检索模型', 'Retrieval model', '検索モデル'], lede: ['知识库用它理解资料的意思，按意思找到相关段落；伏笔、人物与前文都靠它找回。', 'The knowledge base uses it to understand your material and find passages by meaning, which is how foreshadowing, characters and earlier chapters are recalled.', 'ナレッジベースはこのモデルで資料の意味を読み取り、関連する段落を探します。伏線や人物、前の章の文章もこうして見つけます。'] },
     { id: 'appearance', name: ['外观', 'Appearance', '外観'], lede: ['改动立即生效，不需要保存。', 'Changes apply right away. No need to save.', '変更はすぐに反映されます。保存は不要です。'] },
   ] },

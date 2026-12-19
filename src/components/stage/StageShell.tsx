@@ -25,6 +25,8 @@ import TrashDialog from './trash/TrashDialog'
 import { useChapterTrash } from './trash/use-chapter-trash'
 import { CHAPTER_PHASE_TEXT, CHAPTER_RUNNING_TEXT, RESOURCE_NAMES, STAGE_NAMES, stageTabName } from './stage-text'
 import { refreshStageWork, useLandingPage, useStageView, useStageWorkRefresh, type StageView } from './use-stage-work'
+import { ipc } from '../../services/ipc-client'
+import { IS_MAC, isModalOpen } from './shortcut-keys'
 import { useStageShortcuts } from './use-stage-shortcuts'
 
 const backToLibrary = () => leaveSettingsThen(() => useLayoutStore.getState().setSidebarView('home'))
@@ -77,6 +79,15 @@ export default function StageShell({ theme }: { theme: Theme }) {
   useEffect(() => {
     const handle = requestIdleCallback(preloadStagePages, { timeout: 2000 })
     return () => cancelIdleCallback(handle)
+  }, [])
+
+  useEffect(() => {
+    if (!IS_MAC || !ipc.isElectron) return
+    return ipc.on('window:open-settings', ({ section }) => {
+      if (isModalOpen()) return
+      useStageStore.setState({ palette: null, focus: false })
+      navigate({ kind: 'settings', section })
+    })
   }, [])
 
   const settingsOpen = useLayoutStore(s => s.settingsOpen)
@@ -133,6 +144,7 @@ export default function StageShell({ theme }: { theme: Theme }) {
         paletteItem('action', { id: 'backup', label: text('项目备份', 'Project backup', 'プロジェクトのバックアップ'), run: () => navigate({ kind: 'settings', section: 'backup' }) }),
       ] : []),
       ...(hasProject && !library ? [paletteItem('action', { id: 'focus', label: text('沉浸写作', 'Focus mode', '集中モード'), run: toggleFocus })] : []),
+      paletteItem('action', { id: 'mcp', label: text('MCP 服务', 'MCP servers', 'MCP サーバー'), run: () => navigate({ kind: 'settings', section: 'mcp' }) }),
       paletteItem('action', { id: 'settings', label: text('设置', 'Settings', '設定'), run: () => navigate({ kind: 'settings', section: 'llm' }) }),
     ]
     return [...go, ...chapters, ...references, ...actions, ...(library ? books : [])]
@@ -149,6 +161,7 @@ export default function StageShell({ theme }: { theme: Theme }) {
       ref={setRoot}
       className="paper-ink stage-shell"
       data-theme={theme}
+      data-platform={IS_MAC ? 'mac' : undefined}
       data-shell-presentation="stage"
       data-focus={focus || undefined}
       data-library={library || undefined}

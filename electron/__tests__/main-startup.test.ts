@@ -63,6 +63,7 @@ const mocks = vi.hoisted(() => {
 vi.mock('electron', () => ({
   app: mocks.app,
   BrowserWindow: mocks.BrowserWindow,
+  Menu: { buildFromTemplate: vi.fn(items => items), setApplicationMenu: vi.fn() },
   ipcMain: mocks.ipcMain,
   shell: { openExternal: mocks.openExternal },
 }))

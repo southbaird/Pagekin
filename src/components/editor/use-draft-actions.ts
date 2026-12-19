@@ -160,6 +160,8 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
   const [saveOutcome, setSaveOutcome] = useState<SaveOutcome>('idle')
   const currentBodyRef = useRef(content)
 
+  useEffect(() => { currentBodyRef.current = content }, [content])
+
   const reload = useCallback(() => setReloadKey(key => key + 1), [])
   const mergeReads = useRef(new LatestRequestGate())
   const closeMerge = useCallback(() => {
@@ -201,6 +203,11 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
   useEffect(() => globalEventBus.on('WORKFLOW_COMPLETE', ({ projectSession }) => {
     if (sameProjectSessionContext(projectSession, captureProjectSession(useProjectStore.getState().currentProject))) reload()
   }), [reload])
+
+  useEffect(() => globalEventBus.on('REFRESH_RESOURCE', ({ projectSession, resources }) => {
+    if (!isProjectSessionCurrent(projectSession) || !isProjectSessionPath(projectSession, projectKey)) return
+    if (resources.includes('drafts') || resources.includes('all')) reload()
+  }), [projectKey, reload])
 
   const status: DraftStatus = tabDraftStatus ?? meta?.status ?? 'draft'
   const isReadonly = DRAFT_STATUS_INFO[status].readOnly || !resourceWriteAllowed(filePath)
